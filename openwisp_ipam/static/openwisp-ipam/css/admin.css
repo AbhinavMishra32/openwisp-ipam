@@ -60,6 +60,9 @@ section.subnet-visual {
   border: 1px solid var(--ow-overlay-40);
 }
 
+.subnet-visual .highlight {
+  outline: 3px solid var(--ow-color-black);
+}
 .subnet-visual .page {
   display: inline;
 }

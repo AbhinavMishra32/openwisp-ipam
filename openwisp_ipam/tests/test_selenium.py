@@ -1,3 +1,5 @@
+from ipaddress import ip_address
+
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.test import tag
 from django.urls import reverse
@@ -135,4 +137,84 @@ class TestSubnet(SeleniumTestMixin, CreateModelsMixin, StaticLiveServerTestCase)
         )
         self.assertEqual(reserved.value_of_css_property("width"), "240px")
         self.assertEqual(used.value_of_css_property("width"), "240px")
+        self.assert_no_browser_errors()
+
+    def test_go_to_ip(self):
+        def go_to(address):
+            # Overlapping requests are not reliable with the in-memory test database
+            self.wait_for_script("return django.jQuery.active === 0;", timeout=5)
+            field = self.find_element(by=By.ID, value="goto-input")
+            field.clear()
+            field.send_keys(address)
+            self.find_element(by=By.ID, value="goto-button").click()
+            self.wait_until(
+                EC.text_to_be_present_in_element(
+                    (By.CSS_SELECTOR, "#subnet-visual .highlight"), address
+                )
+            )
+
+        def get_addresses():
+            return self.web_driver.execute_script(
+                "return Array.from("
+                "document.querySelectorAll('#subnet-visual .page > *'),"
+                "function (el) { return el.textContent; });"
+            )
+
+        def scroll_up_to(address):
+            def scroll(driver):
+                driver.execute_script(
+                    "document.getElementById('subnet-visual').scrollTop = 0;"
+                )
+                return address in get_addresses()
+
+            self.wait_until(scroll, timeout=5)
+
+        def assert_contiguous():
+            addresses = [int(ip_address(address)) for address in get_addresses()]
+            self.assertEqual(
+                addresses,
+                list(range(addresses[0], addresses[0] + len(addresses))),
+                "Addresses are missing, duplicated or in the wrong order.",
+            )
+
+        self.login()
+
+        with self.subTest("Rendered addresses are kept"):
+            subnet = self._create_subnet(subnet="10.0.0.0/24")
+            used_subnet = self._create_subnet(
+                subnet="10.0.0.200/32", master_subnet=subnet
+            )
+            self._create_subnet(subnet="10.0.0.201/32", master_subnet=subnet)
+            self._create_ipaddress(ip_address="10.0.0.200", subnet=used_subnet)
+            self.open(
+                reverse(f"admin:{self.app_label}_subnet_change", args=[subnet.id])
+            )
+            self.wait_until(EC.presence_of_element_located((By.ID, "addr_10001")))
+            for address in ["10.0.0.199", "10.0.0.200", "10.0.0.201"]:
+                go_to(address)
+                self.assertIn("10.0.0.1", get_addresses())
+            assert_contiguous()
+
+        with self.subTest("Previous addresses are loaded when scrolling back"):
+            subnet = self._create_subnet(subnet="10.1.0.0/16")
+            self.open(
+                reverse(f"admin:{self.app_label}_subnet_change", args=[subnet.id])
+            )
+            for address, previous in [
+                ("10.1.100.1", "10.1.98.1"),
+                ("10.1.255.254", "10.1.254.1"),
+                ("10.1.2.10", "10.1.0.1"),
+            ]:
+                go_to(address)
+                scroll_up_to(previous)
+                assert_contiguous()
+
+        with self.subTest("IPv6"):
+            subnet = self._create_subnet(subnet="2001:db8::/64")
+            self.open(
+                reverse(f"admin:{self.app_label}_subnet_change", args=[subnet.id])
+            )
+            go_to("2001:db8::ff00")
+            scroll_up_to("2001:db8::fd00")
+            assert_contiguous()
         self.assert_no_browser_errors()

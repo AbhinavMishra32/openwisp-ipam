@@ -49,7 +49,7 @@ function initHostsInfiniteScroll(
     fetchedPages = [],
     busy = false,
     nextPageUrl = "/api/v1/ipam/subnet/" + current_subnet + "/hosts/",
-    searchQuery = "",
+    previousPageUrl = null,
     lastRenderedPage = 0; //1 based indexing (0 -> no page rendered)
   function addressListItem(addr) {
     var id = normalizeIP(addr.address);
@@ -62,13 +62,16 @@ function initHostsInfiniteScroll(
         addr.address +
         "&amp;subnet=" +
         current_subnet +
-        '"onclick="return showAddAnotherPopup(this);">' +
+        '"onclick="return showAddAnotherPopup(this);" ' +
+        'id="addr_' +
+        id +
+        '">' +
         addr.address +
         "</a>"
       );
     }
     if (addr.reserved) {
-      return '<span class="reserved">' + addr.address + "</span>";
+      return '<span class="reserved" id="addr_' + id + '">' + addr.address + "</span>";
     }
     return (
       '<a href=\"' +
@@ -109,24 +112,37 @@ function initHostsInfiniteScroll(
       },
     });
   }
+  function highlight(address) {
+    $("#subnet-visual .highlight").removeClass("highlight");
+    address.addClass("highlight");
+    setTimeout(function () {
+      address.removeClass("highlight");
+    }, 2000);
+  }
   function goTo() {
     var input = $("#goto-input").val().toLowerCase().trim();
     validateIp(input, function (isValid) {
-      if (isValid) {
-        $("#invalid-address").hide();
-        if (input !== searchQuery) {
-          searchQuery = input;
-          nextPageUrl =
-            "/api/v1/ipam/subnet/" + current_subnet + "/hosts/?start=" + searchQuery;
-          $("#subnet-visual").empty();
-          fetchedPages = [];
-          lastRenderedPage = 0;
-          busy = false;
-          onUpdate();
-        }
-      } else {
+      if (!isValid) {
         $("#invalid-address").show();
+        return;
       }
+      $("#invalid-address").hide();
+      var container = $("#subnet-visual"),
+        address = $("#addr_" + normalizeIP(input));
+      if (address.length) {
+        container.scrollTop(
+          container.scrollTop() + address.offset().top - container.offset().top,
+        );
+        highlight(address);
+        return;
+      }
+      nextPageUrl = "/api/v1/ipam/subnet/" + current_subnet + "/hosts/?start=" + input;
+      previousPageUrl = null;
+      container.empty();
+      fetchedPages = [];
+      lastRenderedPage = 0;
+      busy = false;
+      onUpdate();
     });
   }
   function appendPage() {
@@ -143,13 +159,64 @@ function initHostsInfiniteScroll(
     onUpdate();
   }
   function fetchNextPage() {
+    var pages = fetchedPages;
     $.ajax({
       type: "GET",
       url: nextPageUrl,
       success: function (res) {
+        // "go to" was used while waiting for the response
+        if (pages !== fetchedPages) {
+          return;
+        }
+        var isFirstPage = !fetchedPages.length;
         fetchedPages.push(res.results);
         nextPageUrl = res.next;
+        if (isFirstPage) {
+          previousPageUrl = res.previous;
+        }
         appendPage();
+        if (isFirstPage && previousPageUrl) {
+          highlight($("#addr_" + normalizeIP(res.results[0].address)));
+        }
+      },
+      error: function (error) {
+        busy = false;
+        throw error;
+      },
+    });
+  }
+  function prependPage() {
+    var container = $("#subnet-visual"),
+      height = container[0].scrollHeight;
+    container.prepend(pageContainer(fetchedPages[0]));
+    container.scrollTop(container.scrollTop() + container[0].scrollHeight - height);
+    if (lastRenderedPage >= renderedPages) {
+      container.children().last().remove();
+    } else {
+      lastRenderedPage += 1;
+    }
+    busy = false;
+    onUpdate();
+  }
+  function fetchPreviousPage() {
+    var pages = fetchedPages;
+    $.ajax({
+      type: "GET",
+      url: previousPageUrl,
+      success: function (res) {
+        if (pages !== fetchedPages) {
+          return;
+        }
+        var firstAddress = fetchedPages[0][0].address,
+          overlap = res.results.findIndex(function (addr) {
+            return addr.address === firstAddress;
+          });
+        // The first page of the subnet can overlap with the page we started from
+        fetchedPages.unshift(
+          overlap === -1 ? res.results : res.results.slice(0, overlap),
+        );
+        previousPageUrl = res.previous;
+        prependPage();
       },
       error: function (error) {
         busy = false;
@@ -177,6 +244,9 @@ function initHostsInfiniteScroll(
         $("#subnet-visual").scrollTop() + addedDiv.height(),
       );
       lastRenderedPage -= 1;
+    } else if (previousPageUrl !== null) {
+      fetchPreviousPage();
+      return;
     }
     busy = false;
   }
@@ -184,8 +254,9 @@ function initHostsInfiniteScroll(
     if (!busy) {
       var scrollTop = $("#subnet-visual").scrollTop(),
         scrollBottom = scrollTop + $("#subnet-visual").innerHeight(),
-        height = $("#subnet-visual")[0].scrollHeight;
-      if (height * 0.75 <= scrollBottom) {
+        height = $("#subnet-visual")[0].scrollHeight,
+        hasNextPage = fetchedPages.length > lastRenderedPage || nextPageUrl !== null;
+      if (hasNextPage && height * 0.75 <= scrollBottom) {
         pageDown();
       } else if (height * 0.25 >= scrollTop) {
         pageUp();
